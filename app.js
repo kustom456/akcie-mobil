@@ -14,7 +14,7 @@ const LS = {
 let cached = null;
 try { cached = JSON.parse(LS.get("akcie.snap") || "null"); } catch (e) {}
 const state = { snap: cached, view: "home", back: "home", src: "pos", tk: null, rset: "stock.short", sort: LS.get("akcie.sort", "Hodnota"),
-                dir: LS.get("akcie.dir", "↓"), busy: false, offline: false, error: "", last: 0, scroll: 0 };
+                dir: LS.get("akcie.dir", "↓"), period: LS.get("akcie.period", "1R"), busy: false, offline: false, error: "", last: 0, scroll: 0 };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmts = {};
@@ -56,7 +56,7 @@ function status() {
   return `${state.offline ? "⚠︎ offline · " : ""}údaje z Macu ${ago(s.generated_at)}${stale ? " · dlho nesynchronizované" : ""}`;
 }
 const topbar = (title) => `<div class="top"><div><h1>${title}</h1><div class="sub ${state.offline ? "warn" : ""}">${esc(status())}</div></div><div class="actions">` +
-  `<button class="icon ${state.busy ? "spin" : ""}" data-act="refresh" aria-label="Obnoviť">⟳</button><button class="icon" data-act="watch" aria-label="Sledované">★</button><button class="icon" data-act="rules" aria-label="Pravidlá">⚙︎</button></div></div>`;
+  `<button class="icon ${state.busy ? "spin" : ""}" data-act="refresh" aria-label="Obnoviť">⟳</button><button class="icon" data-act="charts" aria-label="Vývoj">📈</button><button class="icon" data-act="alloc" aria-label="Rozloženie">◔</button><button class="icon" data-act="watch" aria-label="Sledované">★</button><button class="icon" data-act="rules" aria-label="Pravidlá">⚙︎</button></div></div>`;
 const pill = (c, t, big = "") => `<span class="pill ${big}" style="--c:${c}"><i></i>${t}</span>`;
 const chips2 = (s, l) => `<div class="ch2"><div><small>Krátk.</small>${chip(s, "sm")}</div><div><small>Dlh.</small>${chip(l, "sm")}</div></div>`;
 
@@ -164,6 +164,59 @@ function rulesView() {
     `<div class="foot">Aplikácia <button data-act="reset" style="text-decoration:underline">odhlásiť / zmeniť heslo</button></div>`;
 }
 
+const PERIODS = { "1M": 30, "3M": 90, "6M": 182, "1R": 365, "Všetko": null };
+function lines(rows, defs) {
+  if (!rows || rows.length < 2) return '<div class="dim">Zatiaľ málo dát.</div>';
+  const W = 340, H = 150, t0 = Date.parse(rows[0][0]), t1 = Date.parse(rows[rows.length - 1][0]);
+  const all = rows.flatMap((r) => defs.map((d) => r[d.i]));
+  let lo = Math.min(...all), hi = Math.max(...all); if (lo === hi) { lo -= 1; hi += 1; }
+  const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+  const X = (r) => (Date.parse(r[0]) - t0) / ((t1 - t0) || 1) * W, Y = (v) => H - (v - lo) / (hi - lo) * H;
+  const zero = (lo < 0 && hi > 0) ? `<line x1="0" x2="${W}" y1="${Y(0).toFixed(1)}" y2="${Y(0).toFixed(1)}" stroke="currentColor" stroke-opacity=".35" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>` : "";
+  const paths = defs.map((d) => `<path d="${rows.map((r, i) => (i ? "L" : "M") + X(r).toFixed(1) + " " + Y(r[d.i]).toFixed(1)).join(" ")}" fill="none" stroke="${d.color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`).join("");
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="color:var(--muted)">${zero}${paths}</svg>` +
+    `<div class="axis"><span>${esc(rows[0][0])}</span><span>min ${nf(Math.min(...all), 0)} · max ${nf(Math.max(...all), 0)}</span><span>${esc(rows[rows.length - 1][0])}</span></div>`;
+}
+function chartsView() {
+  const h = state.snap && state.snap.history;
+  let html = `<button class="back" data-act="back">‹ Späť</button><div class="hdr"><span class="hn">Vývoj portfólia</span><span class="ht">USD</span></div>`;
+  if (!h || !h.rows || h.rows.length < 2) return html + `<div class="empty"><b>Zatiaľ žiadne dáta o vývoji.</b><p class="muted">Synchronizuj z aplikácie na Macu (verzia 1.3.0 alebo novšia).</p></div>`;
+  const days = PERIODS[state.period], last = h.rows[h.rows.length - 1];
+  const cut = days == null ? 0 : Date.parse(last[0]) - days * 864e5;
+  const rows = h.rows.filter((r) => Date.parse(r[0]) >= cut), first = rows[0] || h.rows[0];
+  html += `<div class="segs">${Object.keys(PERIODS).map((k) => `<button class="sc ${k === state.period ? "on" : ""}" data-act="period" data-v="${k}">${k}</button>`).join("")}</div>`;
+  const leg = (c, t, v, base) => `<span class="pill" style="--c:${c}"><i></i>${t} ${base != null ? sg(v - base, 0) : nf(v, 0)}</span>`;
+  const d1 = [{ i: 1, color: "#2563eb" }, { i: 2, color: "#94a3b8" }], d2 = [{ i: 3, color: "#22c55e" }, { i: 4, color: "#f59e0b" }];
+  html += `<div class="box"><h3>Rast portfólia</h3><div class="pills">${leg("#2563eb", "Hodnota", last[1])}${leg("#94a3b8", "Investované", last[2])}</div>${lines(rows, d1)}</div>`;
+  html += `<div class="box"><h3>Zisk / strata</h3><div class="pills">${leg("#22c55e", "Realizovaný", last[3])}${leg("#f59e0b", "Nerealizovaný", last[4])}</div>${lines(rows, d2)}</div>`;
+  html += `<div class="grid">${kv("Zmena hodnoty za obdobie", `<span class="${cls(last[1] - first[1])}">${sg(last[1] - first[1], 0)}</span>`)}${kv("Zmena nerealizovaného", `<span class="${cls(last[4] - first[4])}">${sg(last[4] - first[4], 0)}</span>`)}</div>`;
+  return html + `<div class="foot">Všetky meny prepočítané do USD aktuálnym kurzom. Bez dividend a vkladov/výberov.</div>`;
+}
+function donut(items, center) {
+  let off = 25, segs = "";
+  items.forEach(([c, p]) => { if (p > 0) { segs += `<circle r="15.9155" cx="21" cy="21" fill="transparent" stroke="${c}" stroke-width="6" stroke-dasharray="${p.toFixed(3)} ${(100 - p).toFixed(3)}" stroke-dashoffset="${off.toFixed(3)}"/>`; off -= p; } });
+  return `<svg viewBox="0 0 42 42" width="150" height="150" style="color:var(--fg)"><circle r="15.9155" cx="21" cy="21" fill="transparent" stroke="rgba(128,128,128,.2)" stroke-width="6"/>${segs}<text x="21" y="22.2" text-anchor="middle" font-size="3.3" font-weight="700" fill="currentColor">${esc(center)}</text></svg>`;
+}
+function allocView() {
+  const a = state.snap && state.snap.allocation;
+  let html = `<button class="back" data-act="back">‹ Späť</button><div class="hdr"><span class="hn">Rozloženie portfólia</span><span class="ht">USD</span></div>`;
+  if (!a) return html + `<div class="empty"><b>Zatiaľ žiadne dáta o rozložení.</b><p class="muted">Synchronizuj z aplikácie na Macu (verzia 1.3.0 alebo novšia).</p></div>`;
+  const rows = a.rows.filter((r) => r.actual > 0.005 || (r.target || 0) > 0);
+  html += `<div class="donuts"><div><div class="dl">Aktuálne</div>${donut(rows.map((r) => [r.color, r.actual]), nf(a.total, 0) + " USD")}</div>` +
+    (a.has_targets ? `<div><div class="dl">Cieľ</div>${donut(rows.map((r) => [r.color, r.target || 0]), "100 %")}</div>` : "") + `</div>`;
+  if (a.has_targets) html += `<div class="dim" style="margin-bottom:8px">Cieľ: ${a.preset ? "predvoľba " + esc(a.preset) : "vlastný"} · tolerancia ${nf(a.tolerance, 1)} p. b.</div>`;
+  const ST = { "pridať": [BUY, "Pridať"], "priveľa": [SELL, "Priveľa"], "ok": ["#22c55e", "OK"] };
+  html += rows.map((r) => {
+    const t = r.target, st = r.status && ST[r.status];
+    const extra = r.status === "pridať" && (r.add || []).length ? `<div class="dim">Kandidáti: ${r.add.map(esc).join(", ")}</div>` : r.status === "priveľa" && (r.trim || []).length ? `<div class="dim">Zváž zníženie: ${r.trim.map(esc).join(", ")}</div>` : "";
+    return `<div class="arow"><div class="a-top"><span class="dot" style="background:${r.color}"></span><b>${esc(r.name)}</b><span class="a-r">${nf(r.actual, 1)} %${t != null ? ` → ${nf(t, 1)} %` : ""}</span></div>` +
+      `<div class="abar"><i style="width:${Math.min(r.actual, 100)}%;background:${r.color}"></i>${t != null ? `<b style="left:calc(${Math.min(t, 100)}% - 1px)"></b>` : ""}</div>` +
+      (st ? `<div class="a-bot"><span class="chip sm" style="background:${st[0]}">${st[1]}</span>${r.status !== "ok" && r.amount != null ? `<span class="dim">${sg(r.amount, 0)} USD</span>` : ""}</div>` : "") + extra + `</div>`;
+  }).join("");
+  if (!a.has_targets) html += `<div class="note">Cieľové rozloženie nie je nastavené. Nastavíš ho v aplikácii na Macu (záložka Nastavenia).</div>`;
+  return html + `<div class="foot">Sektory podľa Yahoo Finance, krypto samostatne. Len orientačné.</div>`;
+}
+
 function setupView() {
   return `<div class="setup"><h2>📈 Moje akcie</h2><p>Zadaj heslo, ktoré si nastavil v aplikácii na Macu (záložka Mobil). Údaje sú šifrované, heslo ostáva len v tomto zariadení.</p>` +
     (state.error ? `<p class="err">${esc(state.error)}</p>` : "") +
@@ -172,7 +225,7 @@ function setupView() {
 
 function render() {
   const v = state.view;
-  $app.innerHTML = !LS.get("akcie.pass") ? setupView() : v === "detail" ? detailView() : v === "rules" ? rulesView() : v === "watch" ? watchView() : homeView();
+  $app.innerHTML = !LS.get("akcie.pass") ? setupView() : v === "detail" ? detailView() : v === "rules" ? rulesView() : v === "watch" ? watchView() : v === "charts" ? chartsView() : v === "alloc" ? allocView() : homeView();
   if (v === "home" || v === "watch") window.scrollTo(0, state.scroll); else window.scrollTo(0, 0);
 }
 const go = (view) => { state.scroll = window.scrollY; state.back = state.view; state.view = view; history.pushState({ v: 1 }, ""); render(); };
@@ -208,6 +261,9 @@ document.addEventListener("click", (e) => {
   else if (a === "open") { state.tk = t.dataset.tk; state.src = "pos"; go("detail"); }
   else if (a === "openw") { state.tk = t.dataset.tk; state.src = "watch"; go("detail"); }
   else if (a === "watch") go("watch");
+  else if (a === "charts") go("charts");
+  else if (a === "alloc") go("alloc");
+  else if (a === "period") { state.period = t.dataset.v; LS.set("akcie.period", state.period); render(); }
   else if (a === "rules") go("rules");
   else if (a === "rset") { state.rset = t.dataset.v; render(); }
   else if (a === "back") history.back();
