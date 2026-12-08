@@ -14,7 +14,7 @@ const LS = {
 let cached = null;
 try { cached = JSON.parse(LS.get("akcie.snap") || "null"); } catch (e) {}
 const state = { snap: cached, view: "home", back: "home", src: "pos", tk: null, rset: "stock.short", sort: LS.get("akcie.sort", "Hodnota"),
-                dir: LS.get("akcie.dir", "↓"), period: LS.get("akcie.period", "1R"), busy: false, offline: false, error: "", last: 0, scroll: 0 };
+                dir: LS.get("akcie.dir", "↓"), period: LS.get("akcie.period", "1R"), busy: false, offline: false, error: "", last: 0, scroll: 0, privacy: LS.get("akcie.privacy") === "1" };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmts = {};
@@ -22,6 +22,9 @@ const nf = (v, d = 2) => { if (v == null || isNaN(v)) return "–"; fmts[d] = fm
 const sg = (v, d = 2) => (v == null || isNaN(v)) ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + nf(Math.abs(v), d);
 const cls = (v) => v > 0 ? "pos" : v < 0 ? "neg" : "muted";
 const pc = (v) => (v == null || isNaN(v)) ? '<b class="muted">–</b>' : `<b class="${cls(v)}">${v > 0 ? "▲" : v < 0 ? "▼" : "•"} ${nf(Math.abs(v))} %</b>`;
+const SCR = "5207391864";
+// súkromný režim: sumy sa nahradia pomiešanými číslicami a rozmažú (skutočná hodnota sa nezobrazí)
+const A = (s) => state.privacy ? `<span class="pv">${esc(String(s).replace(/\d/g, (d) => SCR[+d]))}</span>` : s;
 const nz = (v) => (v == null || isNaN(v)) ? -1e9 : v;
 const trim = (s) => s.replace(/,?0+$/, "");
 const chip = (sig, extra = "") => SIG[sig] ? `<span class="chip ${extra}" style="background:${SIG[sig][0]}">${SIG[sig][1]}</span>` : '<span class="muted">–</span>';
@@ -56,7 +59,7 @@ function status() {
   return `${state.offline ? "⚠︎ offline · " : ""}údaje z Macu ${ago(s.generated_at)}${stale ? " · dlho nesynchronizované" : ""}`;
 }
 const topbar = (title) => `<div class="top"><div><h1>${title}</h1><div class="sub ${state.offline ? "warn" : ""}">${esc(status())}</div></div><div class="actions">` +
-  `<button class="icon ${state.busy ? "spin" : ""}" data-act="refresh" aria-label="Obnoviť">⟳</button><button class="icon" data-act="charts" aria-label="Vývoj">📈</button><button class="icon" data-act="alloc" aria-label="Rozloženie">◔</button><button class="icon" data-act="watch" aria-label="Sledované">★</button><button class="icon" data-act="rules" aria-label="Pravidlá">⚙︎</button></div></div>`;
+  `<button class="icon ${state.busy ? "spin" : ""}" data-act="refresh" aria-label="Obnoviť">⟳</button><button class="icon" data-act="privacy" aria-label="Súkromný režim">${state.privacy ? "🙈" : "👁"}</button><button class="icon" data-act="charts" aria-label="Vývoj">📈</button><button class="icon" data-act="alloc" aria-label="Rozloženie">◔</button><button class="icon" data-act="watch" aria-label="Sledované">★</button><button class="icon" data-act="rules" aria-label="Pravidlá">⚙︎</button></div></div>`;
 const pill = (c, t, big = "") => `<span class="pill ${big}" style="--c:${c}"><i></i>${t}</span>`;
 const chips2 = (s, l) => `<div class="ch2"><div><small>Krátk.</small>${chip(s, "sm")}</div><div><small>Dlh.</small>${chip(l, "sm")}</div></div>`;
 
@@ -67,9 +70,9 @@ function homeView() {
   const P = s.positions, count = (f) => P.filter(f).length;
   const tots = s.totals.map((t) => {
     const d = t.invested ? t.value - t.invested : null;
-    return `<div class="tot"><div class="t-l">Hodnota portfólia (${esc(t.ccy)})</div><div class="t-v">${nf(t.value)}</div>` +
-      (d != null ? `<div class="t-d ${cls(d)}">${sg(d)} (${sg(d / t.invested * 100, 1)} %)</div>` : "") +
-      `<div class="t-s">Investované ${nf(t.invested)} · Realizované <span class="${cls(t.realized)}">${sg(t.realized)}</span></div></div>`;
+    return `<div class="tot"><div class="t-l">Hodnota portfólia (${esc(t.ccy)})</div><div class="t-v">${A(nf(t.value))}</div>` +
+      (d != null ? `<div class="t-d ${cls(d)}">${A(sg(d))} (${sg(d / t.invested * 100, 1)} %)</div>` : "") +
+      `<div class="t-s">Investované ${A(nf(t.invested))} · Realizované <span class="${cls(t.realized)}">${A(sg(t.realized))}</span></div></div>`;
   }).join("");
   const kd = (v) => `K ${count((p) => S_(p).sig === v)} · D ${count((p) => L_(p).sig === v)}`;
   const pills = pill("#22c55e", `V zisku · ${count((p) => p.pl > 0)}`) + pill("#ef4444", `V strate · ${count((p) => p.pl < 0)}`) +
@@ -78,7 +81,7 @@ function homeView() {
   const cards = sorted(P).map((p) => {
     const k = p.pl > 0 ? "gain" : p.pl < 0 ? "loss" : "flat";
     return `<button class="card ${k}" data-act="open" data-tk="${esc(p.tk)}"><div class="c-top"><div><div class="nm">${esc(p.name)}</div><div class="tk">${esc(p.tk)}${badge(p.asset)}</div></div>${chips2(S_(p).sig, L_(p).sig)}</div>` +
-      `<div class="c-mid"><div class="val">${nf(p.value)} <small>${esc(p.ccy)}</small></div><div class="pl ${cls(p.pl)}">${sg(p.pl)} · ${sg(p.plpct, 1)} %</div></div>` +
+      `<div class="c-mid"><div class="val">${A(nf(p.value))} <small>${esc(p.ccy)}</small></div><div class="pl ${cls(p.pl)}">${A(sg(p.pl))} · ${sg(p.plpct, 1)} %</div></div>` +
       `<div class="c-bot"><span>24 h ${pc(p.d1)}</span><span>Týždeň ${pc(p.w1)}</span><span>Mesiac ${pc(p.m1)}</span></div></button>`;
   }).join("");
   return head + err + `<div class="tots">${tots}</div><div class="pills">${pills}</div><div class="sort">${chips}</div><div class="list">${cards}</div><div class="foot">Len orientačné odporúčanie, nie investičné poradenstvo.</div>`;
@@ -98,13 +101,19 @@ function watchView() {
     `<div class="foot">Pridávanie a odoberanie robíš v aplikácii na Macu.</div>`;
 }
 
-function chart(series, color) {
+function chart(series, color, trades) {
   if (!series || series.length < 2) return "";
   const W = 340, H = 120, v = series.map((x) => x[1]), lo = Math.min(...v), hi = Math.max(...v), r = hi - lo || 1;
   const pts = v.map((y, i) => [i / (v.length - 1) * W, H - 8 - (y - lo) / r * (H - 16)]);
   const line = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".30"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>` +
-    `<path d="${line} L${W} ${H} L0 ${H} Z" fill="url(#g)"/><path d="${line}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>` +
+  const ts = series.map((x) => Date.parse(x[0])), t0 = ts[0], t1 = ts[ts.length - 1];
+  const yAt = (t) => { let i = ts.findIndex((x) => x >= t); if (i <= 0) return 0; const f = (t - ts[i - 1]) / ((ts[i] - ts[i - 1]) || 1); return pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * f; };
+  const shown = (trades || []).filter((tr) => { const t = Date.parse(tr[0]); return t >= t0 && t <= t1; });
+  const dots = shown.map((tr) => { const t = Date.parse(tr[0]); return `<i class="mk ${tr[1] === "B" ? "b" : "s"}" style="left:${((t - t0) / ((t1 - t0) || 1) * 100).toFixed(2)}%;top:${(yAt(t) / H * 100).toFixed(2)}%" title="${tr[1] === "B" ? "Nákup" : "Predaj"} ${esc(tr[0])} · cena ${nf(tr[2])}"></i>`; }).join("");
+  const nb = shown.filter((x) => x[1] === "B").length, ns = shown.length - nb;
+  return (shown.length ? `<div class="pills">${pill("#22c55e", "Nákup · " + nb)}${pill("#ef4444", "Predaj · " + ns)}</div>` : "") +
+    `<div class="chartwrap"><svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".30"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>` +
+    `<path d="${line} L${W} ${H} L0 ${H} Z" fill="url(#g)"/><path d="${line}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>${dots}</div>` +
     `<div class="axis"><span>${esc(series[0][0])} · ${nf(v[0])}</span><span>${esc(series[series.length - 1][0])} · ${nf(v[v.length - 1])}</span></div>`;
 }
 const scoreStyle = (s) => s > 0 ? `background:rgba(37,99,235,${0.14 + 0.1 * Math.min(Math.abs(s), 2)});color:var(--buy)` :
@@ -138,8 +147,8 @@ function detailView() {
       ((p.risk.reasons || []).length ? `<ul>${p.risk.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : "") + `</div>`;
   }
   html += isW ? `<div class="grid">${kv("Cena", `${nf(p.cur)} ${esc(p.ccy || "")}`)}${kv("24 h / týždeň", `${pc(p.d1)} / ${pc(p.w1)}`)}</div>`
-    : `<div class="grid">${kv("Hodnota", `${nf(p.value)} ${esc(p.ccy)}`)}${kv("Zisk / strata", `<span class="${cls(p.pl)}">${sg(p.pl)} (${sg(p.plpct, 1)} %)</span>`)}${kv("Množstvo", trim(nf(p.qty, 4)))}${kv("Priem. nákup / cena", `${nf(p.avg)} / ${nf(p.cur)}`)}</div>`;
-  html += `<div class="box"><h3>Vývoj ceny (rok)</h3>${chart(s, up ? "#22c55e" : "#ef4444")}</div>` + factorsBox(HZ.short, S_(p)) + factorsBox(HZ.long, L_(p));
+    : `<div class="grid">${kv("Hodnota", `${A(nf(p.value))} ${esc(p.ccy)}`)}${kv("Zisk / strata", `<span class="${cls(p.pl)}">${A(sg(p.pl))} (${sg(p.plpct, 1)} %)</span>`)}${kv("Množstvo", A(trim(nf(p.qty, 4))))}${kv("Priem. nákup / cena", `${nf(p.avg)} / ${nf(p.cur)}`)}</div>`;
+  html += `<div class="box"><h3>Vývoj ceny (rok)</h3>${chart(s, up ? "#22c55e" : "#ef4444", p.trades)}</div>` + factorsBox(HZ.short, S_(p)) + factorsBox(HZ.long, L_(p));
   const d = p.data || {}, bits = [];
   if (d.price_date) bits.push(`ceny z ${esc(d.price_date)}`);
   if (d.analysts != null) bits.push(`analytikov: ${d.analysts}`);
@@ -187,9 +196,9 @@ function chartsView() {
   html += `<div class="segs">${Object.keys(PERIODS).map((k) => `<button class="sc ${k === state.period ? "on" : ""}" data-act="period" data-v="${k}">${k}</button>`).join("")}</div>`;
   const leg = (c, t, v, base) => `<span class="pill" style="--c:${c}"><i></i>${t} ${base != null ? sg(v - base, 0) : nf(v, 0)}</span>`;
   const d1 = [{ i: 1, color: "#2563eb" }, { i: 2, color: "#94a3b8" }], d2 = [{ i: 3, color: "#22c55e" }, { i: 4, color: "#f59e0b" }];
-  html += `<div class="box"><h3>Rast portfólia</h3><div class="pills">${leg("#2563eb", "Hodnota", last[1])}${leg("#94a3b8", "Investované", last[2])}</div>${lines(rows, d1)}</div>`;
-  html += `<div class="box"><h3>Zisk / strata</h3><div class="pills">${leg("#22c55e", "Realizovaný", last[3])}${leg("#f59e0b", "Nerealizovaný", last[4])}</div>${lines(rows, d2)}</div>`;
-  html += `<div class="grid">${kv("Zmena hodnoty za obdobie", `<span class="${cls(last[1] - first[1])}">${sg(last[1] - first[1], 0)}</span>`)}${kv("Zmena nerealizovaného", `<span class="${cls(last[4] - first[4])}">${sg(last[4] - first[4], 0)}</span>`)}</div>`;
+  html += `<div class="box ${state.privacy ? "pv" : ""}"><h3>Rast portfólia</h3><div class="pills">${leg("#2563eb", "Hodnota", last[1])}${leg("#94a3b8", "Investované", last[2])}</div>${lines(rows, d1)}</div>`;
+  html += `<div class="box ${state.privacy ? "pv" : ""}"><h3>Zisk / strata</h3><div class="pills">${leg("#22c55e", "Realizovaný", last[3])}${leg("#f59e0b", "Nerealizovaný", last[4])}</div>${lines(rows, d2)}</div>`;
+  html += `<div class="grid ${state.privacy ? "pv" : ""}">${kv("Zmena hodnoty za obdobie", `<span class="${cls(last[1] - first[1])}">${sg(last[1] - first[1], 0)}</span>`)}${kv("Zmena nerealizovaného", `<span class="${cls(last[4] - first[4])}">${sg(last[4] - first[4], 0)}</span>`)}</div>`;
   return html + `<div class="foot">Všetky meny prepočítané do USD aktuálnym kurzom. Bez dividend a vkladov/výberov.</div>`;
 }
 function donut(items, center) {
@@ -202,7 +211,7 @@ function allocView() {
   let html = `<button class="back" data-act="back">‹ Späť</button><div class="hdr"><span class="hn">Rozloženie portfólia</span><span class="ht">USD</span></div>`;
   if (!a) return html + `<div class="empty"><b>Zatiaľ žiadne dáta o rozložení.</b><p class="muted">Synchronizuj z aplikácie na Macu (verzia 1.3.0 alebo novšia).</p></div>`;
   const rows = a.rows.filter((r) => r.actual > 0.005 || (r.target || 0) > 0);
-  html += `<div class="donuts"><div><div class="dl">Aktuálne</div>${donut(rows.map((r) => [r.color, r.actual]), nf(a.total, 0) + " USD")}</div>` +
+  html += `<div class="donuts"><div><div class="dl">Aktuálne</div>${donut(rows.map((r) => [r.color, r.actual]), state.privacy ? "" : nf(a.total, 0) + " USD")}</div>` +
     (a.has_targets ? `<div><div class="dl">Cieľ</div>${donut(rows.map((r) => [r.color, r.target || 0]), "100 %")}</div>` : "") + `</div>`;
   if (a.has_targets) html += `<div class="dim" style="margin-bottom:8px">Cieľ: ${a.preset ? "predvoľba " + esc(a.preset) : "vlastný"} · tolerancia ${nf(a.tolerance, 1)} p. b.</div>`;
   const ST = { "pridať": [BUY, "Pridať"], "priveľa": [SELL, "Priveľa"], "ok": ["#22c55e", "OK"] };
@@ -211,7 +220,7 @@ function allocView() {
     const extra = r.status === "pridať" && (r.add || []).length ? `<div class="dim">Kandidáti: ${r.add.map(esc).join(", ")}</div>` : r.status === "priveľa" && (r.trim || []).length ? `<div class="dim">Zváž zníženie: ${r.trim.map(esc).join(", ")}</div>` : "";
     return `<div class="arow"><div class="a-top"><span class="dot" style="background:${r.color}"></span><b>${esc(r.name)}</b><span class="a-r">${nf(r.actual, 1)} %${t != null ? ` → ${nf(t, 1)} %` : ""}</span></div>` +
       `<div class="abar"><i style="width:${Math.min(r.actual, 100)}%;background:${r.color}"></i>${t != null ? `<b style="left:calc(${Math.min(t, 100)}% - 1px)"></b>` : ""}</div>` +
-      (st ? `<div class="a-bot"><span class="chip sm" style="background:${st[0]}">${st[1]}</span>${r.status !== "ok" && r.amount != null ? `<span class="dim">${sg(r.amount, 0)} USD</span>` : ""}</div>` : "") + extra + `</div>`;
+      (st ? `<div class="a-bot"><span class="chip sm" style="background:${st[0]}">${st[1]}</span>${r.status !== "ok" && r.amount != null ? `<span class="dim">${A(sg(r.amount, 0))} USD</span>` : ""}</div>` : "") + extra + `</div>`;
   }).join("");
   if (!a.has_targets) html += `<div class="note">Cieľové rozloženie nie je nastavené. Nastavíš ho v aplikácii na Macu (záložka Nastavenia).</div>`;
   return html + `<div class="foot">Sektory podľa Yahoo Finance, krypto samostatne. Len orientačné.</div>`;
@@ -261,6 +270,7 @@ document.addEventListener("click", (e) => {
   else if (a === "open") { state.tk = t.dataset.tk; state.src = "pos"; go("detail"); }
   else if (a === "openw") { state.tk = t.dataset.tk; state.src = "watch"; go("detail"); }
   else if (a === "watch") go("watch");
+  else if (a === "privacy") { state.privacy = !state.privacy; LS.set("akcie.privacy", state.privacy ? "1" : "0"); render(); }
   else if (a === "charts") go("charts");
   else if (a === "alloc") go("alloc");
   else if (a === "period") { state.period = t.dataset.v; LS.set("akcie.period", state.period); render(); }
