@@ -13,9 +13,13 @@ const LS = {
 };
 let cached = null;
 try { cached = JSON.parse(LS.get("akcie.snap") || "null"); } catch (e) {}
-const state = { snap: cached, view: "home", back: "home", src: "pos", tk: null, rset: "stock.short", sort: LS.get("akcie.sort", "Hodnota"),
+const qstore = { get: (k) => LS.get(k), set: (k, v) => LS.set(k, v) };
+const tickersOf = (r) => r ? [...new Set([...(r.positions || []).map((p) => p.tk), ...(r.watchlist || []).filter((w) => !w.error).map((w) => w.tk)])] : [];
+const state = { raw: cached, snap: null, live: {}, qstatus: null, qbusy: false, view: "home", back: "home", src: "pos", tk: null, rset: "stock.short", sort: LS.get("akcie.sort", "Hodnota"),
                 dir: LS.get("akcie.dir", "↓"), period: LS.get("akcie.period", "1R"), busy: false, offline: false, error: "", last: 0, scroll: 0, privacy: LS.get("akcie.privacy") === "1" };
 
+state.live = cached ? Live.cached(qstore, tickersOf(cached)) : {};
+state.snap = Live.apply(cached, state.live);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmts = {};
 const nf = (v, d = 2) => { if (v == null || isNaN(v)) return "–"; fmts[d] = fmts[d] || new Intl.NumberFormat("sk-SK", { minimumFractionDigits: d, maximumFractionDigits: d }); return fmts[d].format(v); };
@@ -59,8 +63,27 @@ function status() {
   return `${state.offline ? "⚠︎ offline · " : ""}údaje z Macu ${ago(s.generated_at)}${stale ? " · dlho nesynchronizované" : ""}`;
 }
 const topbar = (title) => `<div class="top"><div><h1>${title}</h1><div class="sub ${state.offline ? "warn" : ""}">${esc(status())}</div></div><div class="actions">` +
-  `<button class="icon ${state.busy ? "spin" : ""}" data-act="refresh" aria-label="Obnoviť">⟳</button><button class="icon" data-act="privacy" aria-label="Súkromný režim">${state.privacy ? "🙈" : "👁"}</button><button class="icon" data-act="charts" aria-label="Vývoj">📈</button><button class="icon" data-act="alloc" aria-label="Rozloženie">◔</button><button class="icon" data-act="watch" aria-label="Sledované">★</button><button class="icon" data-act="rules" aria-label="Pravidlá">⚙︎</button></div></div>`;
+  `<button class="icon ${state.busy || state.qbusy ? "spin" : ""}" data-act="refresh" aria-label="Obnoviť">⟳</button><button class="icon" data-act="privacy" aria-label="Súkromný režim">${state.privacy ? "🙈" : "👁"}</button><button class="icon" data-act="charts" aria-label="Vývoj">📈</button><button class="icon" data-act="alloc" aria-label="Rozloženie">🥧</button><button class="icon" data-act="watch" aria-label="Sledované">★</button><button class="icon" data-act="rules" aria-label="Pravidlá">⚙︎</button></div></div>`;
 const pill = (c, t, big = "") => `<span class="pill ${big}" style="--c:${c}"><i></i>${t}</span>`;
+const srcTag = (p) => p.src ? `<span class="srcsm">${esc(Live.NAMES[p.src] || p.src)}${p.live ? "" : " · z Macu"}</span>` : "";
+function srcStrip() {
+  const raw = state.raw;
+  if (!raw) return "";
+  const keys = raw.quotes_cfg || {}, st = state.qstatus || {}, n = {};
+  tickersOf(raw).forEach((t) => { const p = Live.route(t)[0]; if (p) n[p] = (n[p] || 0) + 1; });
+  const chips = [];
+  for (const s of ["finnhub", "binance", "alphavantage"]) {
+    if (!n[s]) continue;
+    const x = st[s], name = Live.NAMES[s], t = x && x.t ? Live.hhmm(x.t) : "";
+    if (s !== "binance" && !keys[s]) chips.push(["#94a3b8", `${name}: mobil nemá kľúč, ceny z Macu`]);
+    else if (!x && state.qbusy) chips.push(["#94a3b8", `${name}: načítavam…`]);
+    else if (x && x.live === n[s]) chips.push(["#22c55e", `${name} · ${Live.INFO[s]} · naživo ${x.live}/${n[s]} · ${t}${s === "alphavantage" ? ` · limit ${x.used_today || 0}/24` : ""}`]);
+    else if (x && x.live) chips.push(["#f59e0b", `${name} · ${x.live}/${n[s]} · ${t}${x.error ? " · " + x.error : ""}`]);
+    else chips.push(["#ef4444", `${name}: nedostupné${x && (x.error || x.skipped) ? " (" + (x.error || x.skipped) + ")" : ""}, ceny z Macu`]);
+  }
+  chips.push(["#64748b", "Yahoo Finance: história, signály, sektory, kurzy (z Macu)"]);
+  return `<div class="srcs"><div class="pills">${chips.map(([c, t]) => pill(c, esc(t))).join("")}</div><div class="dim">Mac aj mobil berú ceny z rovnakých zdrojov.</div></div>`;
+}
 const chips2 = (s, l) => `<div class="ch2"><div><small>Krátk.</small>${chip(s, "sm")}</div><div><small>Dlh.</small>${chip(l, "sm")}</div></div>`;
 
 function homeView() {
@@ -80,11 +103,11 @@ function homeView() {
   const chips = Object.keys(SORTS).map((k) => `<button class="sc ${k === state.sort ? "on" : ""}" data-act="sort" data-v="${esc(k)}">${esc(k)}</button>`).join("") + `<button class="sc" data-act="dir">${state.dir}</button>`;
   const cards = sorted(P).map((p) => {
     const k = p.pl > 0 ? "gain" : p.pl < 0 ? "loss" : "flat";
-    return `<button class="card ${k}" data-act="open" data-tk="${esc(p.tk)}"><div class="c-top"><div><div class="nm">${esc(p.name)}</div><div class="tk">${esc(p.tk)}${badge(p.asset)}</div></div>${chips2(S_(p).sig, L_(p).sig)}</div>` +
+    return `<button class="card ${k}" data-act="open" data-tk="${esc(p.tk)}"><div class="c-top"><div><div class="nm">${esc(p.name)}</div><div class="tk">${esc(p.tk)}${badge(p.asset)}${srcTag(p)}</div></div>${chips2(S_(p).sig, L_(p).sig)}</div>` +
       `<div class="c-mid"><div class="val">${A(nf(p.value))} <small>${esc(p.ccy)}</small></div><div class="pl ${cls(p.pl)}">${A(sg(p.pl))} · ${sg(p.plpct, 1)} %</div></div>` +
       `<div class="c-bot"><span>24 h ${pc(p.d1)}</span><span>Týždeň ${pc(p.w1)}</span><span>Mesiac ${pc(p.m1)}</span></div></button>`;
   }).join("");
-  return head + err + `<div class="tots">${tots}</div><div class="pills">${pills}</div><div class="sort">${chips}</div><div class="list">${cards}</div><div class="foot">Len orientačné odporúčanie, nie investičné poradenstvo.</div>`;
+  return head + err + srcStrip() + `<div class="tots">${tots}</div><div class="pills">${pills}</div><div class="sort">${chips}</div><div class="list">${cards}</div><div class="foot">Len orientačné odporúčanie, nie investičné poradenstvo.</div>`;
 }
 
 function watchView() {
@@ -92,7 +115,7 @@ function watchView() {
   const cards = W.map((w) => {
     if (w.error) return `<div class="card flat"><div class="nm">${esc(w.name)}</div><div class="tk">${esc(w.tk)}</div><div class="dim">Dáta sa nepodarilo načítať.</div></div>`;
     const bar = w.dec === "KÚPIŤ TERAZ" ? "gain" : w.dec === "NEKUPOVAŤ" ? "loss" : "flat";
-    return `<button class="card ${bar}" data-act="openw" data-tk="${esc(w.tk)}"><div class="c-top"><div><div class="nm">${esc(w.name)}</div><div class="tk">${esc(w.tk)}${badge(w.asset)}</div></div>${dchip(w.dec)}</div>` +
+    return `<button class="card ${bar}" data-act="openw" data-tk="${esc(w.tk)}"><div class="c-top"><div><div class="nm">${esc(w.name)}</div><div class="tk">${esc(w.tk)}${badge(w.asset)}${srcTag(w)}</div></div>${dchip(w.dec)}</div>` +
       `<div class="c-mid"><div class="val">${nf(w.cur)} <small>${esc(w.ccy)}</small></div>${chips2(S_(w).sig, L_(w).sig)}</div>` +
       `<div class="c-bot"><span>24 h ${pc(w.d1)}</span><span>Týždeň ${pc(w.w1)}</span><span>Mesiac ${pc(w.m1)}</span></div></button>`;
   }).join("");
@@ -148,6 +171,7 @@ function detailView() {
   }
   html += isW ? `<div class="grid">${kv("Cena", `${nf(p.cur)} ${esc(p.ccy || "")}`)}${kv("24 h / týždeň", `${pc(p.d1)} / ${pc(p.w1)}`)}</div>`
     : `<div class="grid">${kv("Hodnota", `${A(nf(p.value))} ${esc(p.ccy)}`)}${kv("Zisk / strata", `<span class="${cls(p.pl)}">${A(sg(p.pl))} (${sg(p.plpct, 1)} %)</span>`)}${kv("Množstvo", A(trim(nf(p.qty, 4))))}${kv("Priem. nákup / cena", `${nf(p.avg)} / ${nf(p.cur)}`)}</div>`;
+  html += `<div class="dim" style="margin:-4px 4px 10px">Cena ${nf(p.cur)}: ${esc(Live.NAMES[p.src] || "–")} · ${p.live ? "naživo" : "z Macu"}${p.qtxt ? " " + esc(p.qtxt) : ""}</div>`;
   html += `<div class="box"><h3>Vývoj ceny (rok)</h3>${chart(s, up ? "#22c55e" : "#ef4444", p.trades)}</div>` + factorsBox(HZ.short, S_(p)) + factorsBox(HZ.long, L_(p));
   const d = p.data || {}, bits = [];
   if (d.price_date) bits.push(`ceny z ${esc(d.price_date)}`);
@@ -252,12 +276,26 @@ async function refresh(manual) {
     let snap;
     try { snap = await decryptSnapshot(text, pass); }
     catch (e) { LS.del("akcie.pass"); state.error = "Nesprávne heslo."; state.busy = false; return render(); }
-    state.snap = snap; state.offline = false; LS.set("akcie.snap", JSON.stringify(snap));
+    state.raw = snap; state.snap = Live.apply(snap, state.live); state.offline = false; LS.set("akcie.snap", JSON.stringify(snap));
   } catch (e) {
     state.offline = true;
     if (manual) state.error = e.message === "none" ? "Mac ešte nič nenahral. Spusti Synchronizovať teraz v aplikácii." : "Nepodarilo sa načítať nové dáta (si offline?). Zobrazujem posledné uložené.";
   }
   state.busy = false; state.last = Date.now(); render();
+  refreshQuotes(manual);
+}
+
+async function refreshQuotes(force) {
+  const raw = state.raw;
+  if (!raw || state.qbusy || !LS.get("akcie.pass")) return;
+  const all = [...(raw.positions || []), ...(raw.watchlist || []).filter((w) => !w.error)], refs = {};
+  all.forEach((p) => { refs[p.tk] = p.cur; });
+  state.qbusy = true; render();
+  try {
+    const { quotes, status } = await Live.refresh(tickersOf(raw), refs, raw.quotes_cfg || {}, qstore, force);
+    state.live = quotes; state.qstatus = status; state.snap = Live.apply(raw, quotes);
+  } catch (e) { /* ostanú ceny z Macu */ }
+  state.qbusy = false; render();
 }
 
 document.addEventListener("click", (e) => {
@@ -278,11 +316,12 @@ document.addEventListener("click", (e) => {
   else if (a === "rset") { state.rset = t.dataset.v; render(); }
   else if (a === "back") history.back();
   else if (a === "login") { const v = document.getElementById("pass").value; if (v) { LS.set("akcie.pass", v); state.error = ""; refresh(true); } }
-  else if (a === "reset") { LS.del("akcie.pass"); LS.del("akcie.snap"); state.snap = null; state.view = "home"; render(); }
+  else if (a === "reset") { LS.del("akcie.pass"); LS.del("akcie.snap"); LS.del("akcie.q"); state.raw = null; state.live = {}; state.qstatus = null; state.snap = null; state.view = "home"; render(); }
 });
 window.addEventListener("popstate", () => { state.view = state.view === "detail" ? state.back : "home"; render(); });
-document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - state.last > 60000) refresh(false); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (Date.now() - state.last > 60000) refresh(false); else refreshQuotes(false); } });
 window.addEventListener("online", () => refresh(false));
+setInterval(() => { if (!document.hidden && state.raw) refreshQuotes(false); }, 60000);
 window.addEventListener("offline", () => { state.offline = true; render(); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 render();
