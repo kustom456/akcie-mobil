@@ -33,6 +33,21 @@ const nz = (v) => (v == null || isNaN(v)) ? -1e9 : v;
 const trim = (s) => s.replace(/,?0+$/, "");
 const chip = (sig, extra = "") => SIG[sig] ? `<span class="chip ${extra}" style="background:${SIG[sig][0]}">${SIG[sig][1]}</span>` : '<span class="muted">–</span>';
 const dchip = (d) => DEC[d] ? `<span class="chip" style="background:${DEC[d][0]}">${DEC[d][1]}</span>` : "";
+// férová cena: hodnoty pripravil notebook, značku prepočítame podľa aktuálnej (aj živej) ceny
+const fairOf = (p) => {
+  const f = p.fair, m = ((state.snap || {}).fair_cfg || {}).margin || 0;
+  if (!f || !f.v || !p.cur) return null;
+  return { f, diff: (f.v / p.cur - 1) * 100, below: p.cur < f.v * (1 - m / 100), m };
+};
+const fairBadge = (p) => { const x = fairOf(p); return x && x.below ? `<span class="fairb" title="Cena je pod férovou cenou">💎</span>` : ""; };
+const fairBox = (p) => {
+  const f = p.fair; if (!f) return "";
+  const x = fairOf(p), rows = f.parts.map((q) => `<tr><td>${esc(q.name)}</td><td><b>${nf(q.v)}</b></td><td class="dim">${esc(q.note || "")} · ${esc(q.d)}</td></tr>`).join("") +
+    (f.skipped || []).map((q) => `<tr><td class="dim">${esc(q.s)}</td><td class="dim">–</td><td class="dim">${esc(q.why)}</td></tr>`).join("");
+  const head = x ? `<b>Férová cena ${nf(f.v)}</b> (priemer ${f.n === 1 ? "z 1 zdroja" : "z " + f.n + " zdrojov"}) · cena je ` + (x.below ? `<b class="pos">pod ňou o ${x.diff.toFixed(1)} %</b> 💎` : x.diff > 0 ? `pod ňou o ${x.diff.toFixed(1)} %, ale v rámci rezervy` : `nad ňou o ${(-x.diff).toFixed(1)} %`)
+    : `<b>Férovú cenu sa nepodarilo určiť</b> (zdrojov ${f.n}, potrebné ${f.min || 1})`;
+  return `<div class="fairbox">${head}<table>${rows}</table><div class="dim" style="margin-top:4px">Hodnoty počíta a nastavuje notebook; len odhad, nie poradenstvo.</div></div>`;
+};
 const badge = (a) => a === "crypto" ? '<span class="badge">krypto</span>' : "";
 const ago = (iso) => { const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000)); return m < 1 ? "práve teraz" : m < 60 ? `pred ${m} min` : m < 1440 ? `pred ${Math.round(m / 60)} h` : `pred ${Math.round(m / 1440)} d`; };
 // spätná kompatibilita: starý snapshot (v1) mal jediný signál
@@ -99,11 +114,12 @@ function homeView() {
   }).join("");
   const kd = (v) => `K ${count((p) => S_(p).sig === v)} · D ${count((p) => L_(p).sig === v)}`;
   const pills = pill("#22c55e", `V zisku · ${count((p) => p.pl > 0)}`) + pill("#ef4444", `V strate · ${count((p) => p.pl < 0)}`) +
-    pill(BUY, `Dokúpiť · ${kd("DOKÚPIŤ")}`) + pill(HOLD, `Držať · ${kd("DRŽAŤ")}`) + pill(SELL, `Predať · ${kd("PREDAŤ")}`);
+    pill(BUY, `Dokúpiť · ${kd("DOKÚPIŤ")}`) + pill(HOLD, `Držať · ${kd("DRŽAŤ")}`) + pill(SELL, `Predať · ${kd("PREDAŤ")}`) +
+    (P.some((p) => p.fair && p.fair.v) ? pill("#14b8a6", `💎 Pod férovou cenou · ${count((p) => { const x = fairOf(p); return x && x.below; })}`) : "");
   const chips = Object.keys(SORTS).map((k) => `<button class="sc ${k === state.sort ? "on" : ""}" data-act="sort" data-v="${esc(k)}">${esc(k)}</button>`).join("") + `<button class="sc" data-act="dir">${state.dir}</button>`;
   const cards = sorted(P).map((p) => {
     const k = p.pl > 0 ? "gain" : p.pl < 0 ? "loss" : "flat";
-    return `<button class="card ${k}" data-act="open" data-tk="${esc(p.tk)}"><div class="c-top"><div><div class="nm">${esc(p.name)}</div><div class="tk">${esc(p.tk)}${badge(p.asset)}${srcTag(p)}</div></div>${chips2(S_(p).sig, L_(p).sig)}</div>` +
+    return `<button class="card ${k}" data-act="open" data-tk="${esc(p.tk)}"><div class="c-top"><div><div class="nm">${esc(p.name)}</div><div class="tk">${esc(p.tk)}${badge(p.asset)}${srcTag(p)}${fairBadge(p)}</div></div>${chips2(S_(p).sig, L_(p).sig)}</div>` +
       `<div class="c-mid"><div class="val">${A(nf(p.value))} <small>${esc(p.ccy)}</small></div><div class="pl ${cls(p.pl)}">${A(sg(p.pl))} · ${sg(p.plpct, 1)} %</div></div>` +
       `<div class="c-bot"><span>24 h ${pc(p.d1)}</span><span>Týždeň ${pc(p.w1)}</span><span>Mesiac ${pc(p.m1)}</span></div></button>`;
   }).join("");
@@ -170,7 +186,8 @@ function detailView() {
       ((p.risk.reasons || []).length ? `<ul>${p.risk.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : "") + `</div>`;
   }
   html += isW ? `<div class="grid">${kv("Cena", `${nf(p.cur)} ${esc(p.ccy || "")}`)}${kv("24 h / týždeň", `${pc(p.d1)} / ${pc(p.w1)}`)}</div>`
-    : `<div class="grid">${kv("Hodnota", `${A(nf(p.value))} ${esc(p.ccy)}`)}${kv("Zisk / strata", `<span class="${cls(p.pl)}">${A(sg(p.pl))} (${sg(p.plpct, 1)} %)</span>`)}${kv("Množstvo", A(trim(nf(p.qty, 4))))}${kv("Priem. nákup / cena", `${nf(p.avg)} / ${nf(p.cur)}`)}</div>`;
+    : `<div class="grid">${kv("Hodnota", `${A(nf(p.value))} ${esc(p.ccy)}`)}${kv("Zisk / strata", `<span class="${cls(p.pl)}">${A(sg(p.pl))} (${sg(p.plpct, 1)} %)</span>`)}${kv("Množstvo", A(trim(nf(p.qty, 4))))}${kv("Priem. nákup / cena", `${nf(p.avg)} / ${nf(p.cur)}`)}${fairOf(p) ? kv("Férová cena", `${nf(p.fair.v)} <small class="${fairOf(p).below ? "pos" : "dim"}">${sg(fairOf(p).diff, 0)} %</small>`) : ""}</div>`;
+  if (!isW) html += fairBox(p);
   html += `<div class="dim" style="margin:-4px 4px 10px">Cena ${nf(p.cur)}: ${esc(Live.NAMES[p.src] || "–")} · ${p.live ? "naživo" : "z Macu"}${p.qtxt ? " " + esc(p.qtxt) : ""}</div>`;
   html += `<div class="box"><h3>Vývoj ceny (rok)</h3>${chart(s, up ? "#22c55e" : "#ef4444", p.trades)}</div>` + factorsBox(HZ.short, S_(p)) + factorsBox(HZ.long, L_(p));
   const d = p.data || {}, bits = [];
