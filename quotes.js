@@ -5,6 +5,8 @@
   const NAMES = { finnhub: "Finnhub", binance: "Binance", alphavantage: "Alpha Vantage", yahoo: "Yahoo Finance" };
   const INFO = { finnhub: "USA", binance: "krypto", alphavantage: "EU" };
   const TTL = { finnhub: 60e3, binance: 60e3, alphavantage: 90 * 60e3 };
+  let AV_GAP = 1300; // pauza medzi volaniami Alpha Vantage (kľúč zdarma: 1 volanie za sekundu)
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const AV_LIMIT = 24, AVX = { L: "LON", DE: "DEX", AS: "AMS", PA: "PAR", F: "FRK" };
   const URLS = { finnhub: "https://finnhub.io/api/v1/quote", binance: "https://data-api.binance.vision/api/v3/ticker/24hr", alphavantage: "https://www.alphavantage.co/query" };
 
@@ -34,7 +36,14 @@
   }
   async function alpha(sym, key) {
     const j = await getJSON(URLS.alphavantage, { function: "GLOBAL_QUOTE", symbol: sym, apikey: key }), g = j["Global Quote"] || {};
-    if (!g["05. price"]) { if (j.Information || j.Note || j["Error Message"]) throw new Error("limit alebo neplatný kľúč"); return null; }
+    if (!g["05. price"]) { const msg = [j.Information, j.Note, j["Error Message"]].filter(Boolean).join(" "), low = msg.toLowerCase();
+      if (low.trim()) {
+        if (/per second|spreading out|burst/.test(low)) throw new Error("burst");
+        if (/invalid|missing/.test(low)) throw new Error("neplatný kľúč");
+        if (/per day|premium|rate limit/.test(low)) throw new Error("limit: denný limit Alpha Vantage");
+        throw new Error("odpoveď Alpha Vantage: " + msg.slice(0, 60));
+      }
+      return null; }
     const c = (g["10. change percent"] || "").replace("%", "");
     return { price: +g["05. price"], prev: g["08. previous close"] ? +g["08. previous close"] : null, chg: c ? +c : null, t: Math.floor(Date.now() / 1000) };
   }
@@ -48,7 +57,9 @@
   const load = (store) => { try { return JSON.parse(store.get("akcie.q") || "{}"); } catch (e) { return {}; } };
 
   async function refresh(tickers, refs, keys, store, force = false, now = Date.now()) {
-    const cache = load(store); cache.q = cache.q || {}; cache.f = cache.f || {};
+    let cache = load(store);
+    if (cache.ver !== 2) cache = { ver: 2, q: cache.q || {}, f: {} }; // staré počítadlo mohlo byť omylom plné
+    cache.q = cache.q || {}; cache.f = cache.f || {};
     const day = new Date(now).toISOString().slice(0, 10);
     cache.av = cache.av && cache.av.day === day ? cache.av : { day, count: 0 };
     const status = {}; for (const s of ["finnhub", "binance", "alphavantage"]) status[s] = { n: 0, ok: 0, fail: 0, t: null, error: null, skipped: null, live: 0 };
@@ -73,10 +84,21 @@
     };
     const jobs = [...todo.finnhub.map(([tk, s]) => ["finnhub", tk, s]), ...todo.binance.map(([tk, s]) => ["binance", tk, s])];
     for (let i = 0; i < jobs.length; i += 6) await Promise.all(jobs.slice(i, i + 6).map((j) => run(...j)));
+    let first = true;
     for (const [tk, sym] of todo.alphavantage) {
       if (cache.av.count >= AV_LIMIT) { status.alphavantage.skipped = `denný limit ${AV_LIMIT} volaní`; break; }
-      try { cache.av.count++; const q = await alpha(sym, keys.alphavantage); if (!q) throw new Error("symbol sa nenašiel"); put(tk, "alphavantage", q); }
-      catch (e) { cache.f[tk] = now; status.alphavantage.fail++; status.alphavantage.error = e.message; if (/limit/.test(e.message)) { cache.av.count = Math.max(cache.av.count, AV_LIMIT); break; } }
+      let q = null, err = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (!first) await sleep(attempt ? 2.5 * AV_GAP : AV_GAP);
+        first = false; cache.av.count++;
+        try { q = await alpha(sym, keys.alphavantage); if (!q) throw new Error("symbol sa nenašiel"); err = null; break; }
+        catch (e) { err = e.message; if (err !== "burst") break; }
+      }
+      if (err === null) { put(tk, "alphavantage", q); continue; }
+      cache.f[tk] = now; status.alphavantage.fail++;
+      status.alphavantage.error = err === "burst" ? "príliš rýchle volania (1/s), skúsim neskôr" : err;
+      if (err.startsWith("limit")) cache.av.count = Math.max(cache.av.count, AV_LIMIT);
+      if (err === "burst" || err.startsWith("limit") || err === "neplatný kľúč") break;
     }
     const set = new Set(tickers);
     for (const s of Object.keys(status)) {
@@ -124,6 +146,6 @@
     }
     return s;
   }
-  const api = { NAMES, INFO, TTL, URLS, route, sane, refresh, cached, apply, hhmm };
+  const api = { setGap: (ms) => { AV_GAP = ms; }, NAMES, INFO, TTL, URLS, route, sane, refresh, cached, apply, hhmm };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Live = api;
 })(typeof self !== "undefined" ? self : globalThis);
